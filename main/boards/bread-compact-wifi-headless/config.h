@@ -1,0 +1,56 @@
+#pragma once
+
+#include <driver/gpio.h>
+
+#define AUDIO_INPUT_SAMPLE_RATE 16000
+#define AUDIO_OUTPUT_SAMPLE_RATE 24000
+
+#define AUDIO_I2S_MIC_GPIO_WS GPIO_NUM_4
+#define AUDIO_I2S_MIC_GPIO_SCK GPIO_NUM_5
+#define AUDIO_I2S_MIC_GPIO_DIN GPIO_NUM_6
+#define AUDIO_I2S_SPK_GPIO_DOUT GPIO_NUM_7
+#define AUDIO_I2S_SPK_GPIO_BCLK GPIO_NUM_15
+#define AUDIO_I2S_SPK_GPIO_LRCK GPIO_NUM_16
+
+#define BUILTIN_LED_GPIO GPIO_NUM_48
+#define BOOT_BUTTON_GPIO GPIO_NUM_0
+#define VOLUME_UP_BUTTON_GPIO GPIO_NUM_38
+#define VOLUME_DOWN_BUTTON_GPIO GPIO_NUM_39
+
+#define BQ34Z100_SCL_GPIO GPIO_NUM_17
+#define BQ34Z100_SDA_GPIO GPIO_NUM_18
+
+#define BQ34Z100_DESIGN_CAPACITY_MAH 3000
+// 仅在台架上使用。0 = 正常只读，1 = 首次配置（临时 BAT 偏置），2 = 恢复分压后校准整包电压。
+// 维护固件不会启动机器人。必须先读本目录 README，再按音量+确认。完成后务必改回 0。
+#define BQ34Z100_SERVICE_MODE 0
+#define BQ34Z100_CAL_REFERENCE_MV 0  // 模式 2 填本次万用表实测的 XT30 电压，单位 mV
+#if BQ34Z100_SERVICE_MODE < 0 || BQ34Z100_SERVICE_MODE > 2
+#error "Invalid BQ34Z100_SERVICE_MODE"
+#endif
+
+// 本板在 1S 内部分压模式下的实测参考点，仅用于临时的语音电量估算。
+#define BQ34Z100_ENABLE_VOLTAGE_ESTIMATE 1
+#define BQ34Z100_REFERENCE_RAW_MV 712
+#define BQ34Z100_REFERENCE_PACK_MV 10850
+
+#define RK3568_PWR_GPIO GPIO_NUM_21
+
+// 车头朝上，四个 N20 同色线均接各自的 OUT1。反转某个轮子只需切换对应的 INVERT。
+#define MOTOR_A_IN1_GPIO GPIO_NUM_1   // 左前，U5
+#define MOTOR_A_IN2_GPIO GPIO_NUM_2
+#define MOTOR_B_IN1_GPIO GPIO_NUM_9   // 右前，U5
+#define MOTOR_B_IN2_GPIO GPIO_NUM_10
+#define MOTOR_C_IN1_GPIO GPIO_NUM_11  // 左后，U8
+#define MOTOR_C_IN2_GPIO GPIO_NUM_12
+#define MOTOR_D_IN1_GPIO GPIO_NUM_13  // 右后，U8
+#define MOTOR_D_IN2_GPIO GPIO_NUM_14
+
+#define MOTOR_A_INVERT true
+#define MOTOR_B_INVERT false
+#define MOTOR_C_INVERT true
+#define MOTOR_D_INVERT false
+
+// 原地掉头的初始值，按实车转角校准。
+#define MOTOR_UTURN_DURATION_MS 1600
+#define MOTOR_DEFAULT_SPEED_PERCENT 70
