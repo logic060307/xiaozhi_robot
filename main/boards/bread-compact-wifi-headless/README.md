@@ -179,3 +179,25 @@ GPIO21 接 Q4 的栅极控制电路，Q4 漏极接 RK3568 的 PWR，源极接两
 本流程保留 FlashUpdateOK、不解封、不更改 ChemID、不自动执行 IT_ENABLE。QEN 一旦置位无法用普通命令清除。使用 TI EV2400 和 bqStudio 前先停用 ESP32 I²C 主机。按电芯型号核对 ChemID、终止电压与充满条件，用零电流和已知负载校准 R20 的电流采样，验证充电正、放电负，再完成 IT 学习和实际容量对照。内部温度反映芯片温度，不能替代电芯温度保护。确认关机充电时电量计不断电。未通过这些验证前，请勿将估算值用于 20% 自动回充。
 
 参考 [TI 技术参考手册 §§2.3、3.4、6.3 和表 7-1](https://www.ti.com/lit/ug/sluuco5a/sluuco5a.pdf)、[TI 数据手册 §§6.3、6.5](https://www.ti.com/lit/ds/symlink/bq34z100-r2.pdf#page=4) 和 [TI 配置指南 §§2.8、4.2](https://e2e.ti.com/cfs-file/__key/communityserver-discussions-components-files/196/sdaa281.pdf#page=4)。临时 330 Ω 偏置是针对这张原理图设计的台架方案，尚未在实板验证。
+
+### 电芯模型采集与启用
+
+模式 3、4 只在无屏版运行，暂停联网、语音与电机。移除临时 BAT 偏置，使用已校准的 3S 电量计。先保存原配置和校准数据。
+
+**模式 3** 在 config.h 设置 BQ34Z100_SERVICE_MODE 为 3，烧录后关闭串口监视器。在工程根目录用 ESP-IDF Python 执行以下命令。COM28 按实际端口替换，输出文件必须是新文件。
+
+```powershell
+python scripts/bq34z100_capture.py capture COM28 output/pack.csv
+```
+
+确保 output 目录存在。每秒一行，依次为经过秒数、整包 mV、平均 mA（放电负）和芯片内部 ℃。Ctrl+C 结束。中途复位、通信失败或丢帧时保留部分文件，不能拼接不同轮次。USB1 可能改变电流路径，需确保目标电流确实通过 R20，独立核对零点、方向和已知负载。采集程序不控制充放电、不提供欠压保护。使用有单节保护的测试设备并监测每串电压。
+
+按 [TI SLVA725B §3.1](https://www.ti.com/lit/an/slva725b/slva725b.pdf) 在室温记录完整充电、静置 2 小时、C/10 放电（300 mA，按厂家规定截止）、静置 5 小时。另用贴在电芯表面的温度传感器同步记录，相同起点每秒一行，表头为 elapsed_s,cell_C。不得拿 die_C 代替。确认实测阶段、容量、电流与温度有效后执行
+
+```powershell
+python scripts/bq34z100_capture.py pack output/pack.csv output/cell.csv output/gpc.zip
+```
+
+脚本只做基础格式、时间和方向检查。核对 ZIP 不超过 2 MB，再手动提交 [GPCCHEM](https://www.ti.com/tool/GPCCHEM)。用 bqStudio 将匹配模型写入电量计并复核原有配置。
+
+**模式 4** 仅用于未密封、未学习的本板。先确认充满条件、截止参数、实际电流和 ChemID。将 BQ34Z100_VERIFIED_CHEM_ID 填成已写入并确认匹配的十六进制编号（默认 0 禁用），再设模式 4。宏仅用于核对，不会写入化学模型。电压稳定在 10.8–12.6 V 时，看到提示后松开音量加，60 秒内长按约 3 秒再松开。QEN=1 无普通清除指令。看到 QEN=1 verified 后将两个宏恢复 0 并重刷。启用不等于学习完成，按 TI 手册完成学习，复查 Update Status、Qmax、Ra 和实际放电容量后再评价 SOC。

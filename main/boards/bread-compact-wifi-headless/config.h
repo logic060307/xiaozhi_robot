@@ -22,10 +22,13 @@
 
 #define BQ34Z100_DESIGN_CAPACITY_MAH 3000
 // 仅在台架上使用。0 = 正常只读，1 = 首次配置（临时 BAT 偏置），2 = 恢复分压后校准整包电压。
-// 维护固件不会启动机器人。必须先读本目录 README，再按音量+确认。完成后务必改回 0。
+// 3 = 串口采集，4 = 核对已写入的 ChemID 后手动启用 IT。维护结束后恢复 0。
+#define BQ34Z100_VERIFIED_CHEM_ID 0  // 0 禁止启用；仅填写已匹配且已写入电量计的十六进制 ID
+#ifndef BQ34Z100_SERVICE_MODE
 #define BQ34Z100_SERVICE_MODE 0
+#endif
 #define BQ34Z100_CAL_REFERENCE_MV 0  // 模式 2 填本次万用表实测的 XT30 电压，单位 mV
-#if BQ34Z100_SERVICE_MODE < 0 || BQ34Z100_SERVICE_MODE > 2
+#if BQ34Z100_SERVICE_MODE < 0 || BQ34Z100_SERVICE_MODE > 4
 #error "Invalid BQ34Z100_SERVICE_MODE"
 #endif
 

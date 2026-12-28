@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <cstdio>
 #include <cstring>
 
 #include <esp_check.h>
@@ -140,6 +141,7 @@ esp_err_t Bq34z100R2::ReadProfile(Profile& p) {
         (err = ReadBytes(0x3a, cfg, sizeof(cfg))) != ESP_OK)
         return err;
     p.sealed = status & kSealed;
+    p.chemistry = chemistry;
     p.qen = status & 1;
     p.pack_config = Le16(cfg);
     p.design_mah = Le16(cfg + 2);
@@ -511,7 +513,74 @@ esp_err_t Bq34z100R2::Calibrate(const Profile& p, int reference_mv) {
     return ESP_OK;
 }
 
+// 一次连续读出电压、平均电流和内部温度。用实际采样时刻，不补造漏掉的记录。
+esp_err_t Bq34z100R2::Collect() {
+    ESP_LOGW(kTag, "BQLOG: elapsed_ms,pack_mV,current_mA,die_temp_dC. Cell surface temperature required separately.");
+    TickType_t wake = xTaskGetTickCount();
+    const int64_t start = esp_timer_get_time();
+    for (;;) {
+        uint8_t buf[6]{};
+        ESP_RETURN_ON_ERROR(ReadBytes(0x08, buf, sizeof(buf)), kTag, "Capture stopped: I2C");
+        const int mv = Le16(buf);
+        const int ma = static_cast<int16_t>(Le16(buf + 2));
+        const int dk = Le16(buf + 4);
+        ESP_RETURN_ON_FALSE(mv >= 7500 && mv <= 12900 && dk >= 2331 && dk <= 3582 &&
+                            ma != -32768 && ma != 32767, ESP_ERR_INVALID_RESPONSE, kTag,
+                            "Capture stopped: invalid sample %d mV %d mA %d dK", mv, ma, dk);
+        const auto ms = (esp_timer_get_time() - start) / 1000;
+        // Newlib nano only supports 32-bit integer formatting; milliseconds wrap after 49 days.
+        printf("BQLOG,%u,%d,%d,%d\n", static_cast<unsigned>(ms), mv, ma, dk - 2732);
+        fflush(stdout);
+        vTaskDelayUntil(&wake, pdMS_TO_TICKS(1000));
+    }
+}
+
+esp_err_t Bq34z100R2::EnableTracking(const Profile& p) {
+    if (p.qen) {
+        ESP_LOGI(kTag, "QEN already enabled; no command sent");
+        return ESP_OK;
+    }
+    constexpr int expected = BQ34Z100_VERIFIED_CHEM_ID;
+    ESP_RETURN_ON_FALSE(expected > 0 && expected < 0xffff && p.chemistry == expected,
+                        ESP_ERR_INVALID_STATE, kTag, "Check matched ChemID: actual=0x%04x expected=0x%04x",
+                        unsigned(p.chemistry), unsigned(expected));
+    ESP_LOGW(kTag, "IT_ENABLE is permanent. Confirm only after current and chemistry verification.");
+    auto err = ConfirmService();
+    if (err != ESP_OK) return err;
+
+    int mv = 0;
+    ESP_RETURN_ON_ERROR(Measure(p, mv), kTag, "Check pack voltage");
+    Profile now{};
+    ESP_RETURN_ON_ERROR(ReadProfile(now), kTag, "Recheck gauge");
+    ESP_RETURN_ON_FALSE(!now.sealed && !now.qen && now.chemistry == expected &&
+                        now.firmware == p.firmware && now.pack_config == p.pack_config &&
+                        now.cells == 3 && now.design_mah == kCapacity && now.divider == p.divider &&
+                        now.flash_min_mv == p.flash_min_mv && mv >= 3 * (p.flash_min_mv + 150) &&
+                        mv >= 10800 && mv <= 12600, ESP_ERR_INVALID_STATE, kTag, "IT preflight failed");
+    const uint8_t enable[] = {0x00, 0x21, 0x00};
+    ESP_RETURN_ON_ERROR(Send(enable, sizeof(enable)), kTag, "Check QEN before retry");
+    for (int i = 0; i < 10; ++i) {
+        vTaskDelay(pdMS_TO_TICKS(500));
+        uint16_t status = 0;
+        ESP_RETURN_ON_ERROR(ReadControl(0, status), kTag, "Read ControlStatus");
+        if (status != 0xffff && (status & 1)) {
+            ESP_LOGI(kTag, "QEN=1 verified. Learning still required.");
+            return ESP_OK;
+        }
+    }
+    ESP_LOGE(kTag, "QEN not confirmed; no automatic retry");
+    return ESP_ERR_TIMEOUT;
+}
+
 esp_err_t Bq34z100R2::Service(const Profile& p, int mode, int reference_mv) {
+    if (mode == 3 || mode == 4) {
+        ESP_RETURN_ON_FALSE(p.firmware == 0x0201 && p.cells == 3 && (p.pack_config & kVoltSel) &&
+                            !(p.pack_config & 1) && p.design_mah == kCapacity &&
+                            p.divider >= 4400 && p.divider <= 4930,
+                            ESP_ERR_INVALID_STATE, kTag, "Need calibrated 3S profile, internal temperature");
+        if (mode == 3) return Collect();
+        if (p.qen) return EnableTracking(p);
+    }
     ESP_RETURN_ON_FALSE(p.firmware == 0x0201 && !p.sealed && !p.qen && p.flash_min_mv, ESP_ERR_INVALID_STATE,
                         kTag, "Need FW 0201, unsealed, QEN=0 and FlashUpdateOK");
     Block data{}, state{};
@@ -537,15 +606,20 @@ esp_err_t Bq34z100R2::Service(const Profile& p, int mode, int reference_mv) {
             ESP_ERR_INVALID_STATE, kTag, "Unknown pack capacity or Qmax");
         return Init3S(p, data, state);
     }
-    if (mode != 2) return ESP_ERR_INVALID_ARG;
+    if (mode != 2 && mode != 4) return ESP_ERR_INVALID_ARG;
     ESP_RETURN_ON_FALSE(capacity == kCapacity && energy == kEnergyCwh && qmax == kCapacity,
                         ESP_ERR_INVALID_STATE, kTag, "3S setup incomplete; verify DF 48 and 82");
+    if (mode == 4) return EnableTracking(p);
     return Calibrate(p, reference_mv);
 }
 
 esp_err_t Bq34z100R2::RunService() {
-    ESP_LOGW(kTag, "Bench mode %d. Disconnect charger, battery, motors and RK. Check REGIN/REG25",
-             BQ34Z100_SERVICE_MODE);
+    if (BQ34Z100_SERVICE_MODE == 1) {
+        ESP_LOGW(kTag, "Bench mode 1. Disconnect charger, battery, motors and RK. Check REGIN/REG25");
+    } else {
+        ESP_LOGW(kTag, "Bench mode %d. Real 3S pack required; remove BAT bias. Motors/RK off.",
+                 BQ34Z100_SERVICE_MODE);
+    }
     ESP_RETURN_ON_ERROR(Open(BQ34Z100_SCL_GPIO, BQ34Z100_SDA_GPIO), kTag, "Open I2C");
     vTaskDelay(pdMS_TO_TICKS(3000));
     Profile profile{};

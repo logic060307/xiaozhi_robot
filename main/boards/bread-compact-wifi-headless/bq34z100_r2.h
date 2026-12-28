@@ -31,6 +31,7 @@ private:
     };
     struct Profile {
         uint16_t firmware = 0;
+        uint16_t chemistry = 0;
         uint16_t pack_config = 0;
         uint16_t divider = 0;
         uint16_t flash_min_mv = 0;
@@ -57,6 +58,8 @@ private:
     void Poll();
 
 #if BQ34Z100_SERVICE_MODE
+    esp_err_t Collect();
+    esp_err_t EnableTracking(const Profile& p);
     esp_err_t ReadVoltage(const Profile& profile, int& mv);
     esp_err_t Measure(const Profile& profile, int& mv);
     esp_err_t Commit(uint8_t subclass, const Block& before, const Block& after, const Profile& profile,
